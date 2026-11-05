@@ -13,7 +13,7 @@ It includes:
 - Machine learning and deep learning models
 - FastAPI prediction service
 - SQLite prediction history storage
-- Power BI dashboard
+- Streamlit Dashboard.
 
 ## Models Used
 
@@ -59,7 +59,7 @@ The `/predict` endpoint accepts one engine sensor reading, returns predictions f
 - SQLAlchemy
 - SQLite
 - Matplotlib and Seaborn
-- Power BI
+- Streamlit Dashboard.
 - Postman
 
 ## Project Structure
@@ -82,8 +82,6 @@ Predictive_Maintenance/
 ├── notebooks/
 │   └── 01_data_understanding.ipynb
 │
-├── reports/
-│   └── Predictive_Maintenance_Dashboard.pbix
 │
 ├── main.py
 ├── prediction.py
@@ -138,3 +136,9 @@ Dataset source: [NASA Prognostics Center of Excellence](https://www.nasa.gov/int
 - Add Docker deployment.
 - Deploy the API to a cloud platform.
 - Add real-time sensor data integration.
+
+## Technology Description
+- Streamlit — frontend dashboard
+- FastAPI — backend API
+- SQLite — prediction history database
+- Scikit-learn and TensorFlow — ML and DL models
