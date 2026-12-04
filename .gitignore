@@ -1,7 +1,22 @@
-.venv/
+# Python
 __pycache__/
 *.py[cod]
+
+# Environments
+.venv/
+venv/
+
+# Jupyter
 .ipynb_checkpoints/
-*.db
+
+# Local configuration and data
 .env
+*.db
 data/raw/
+
+# Editor
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,40 +1,81 @@
-import logging
-import pandas as pd
-from fastapi import FastAPI,HTTPException
-from database import SessionLocal, PredictionHistory,engine, Base
-from prediction import predict_engine_status
+from pathlib import Path
 
-# Create FastAPI application
+import sqlite3
+from datetime import datetime
+
+import joblib
+import numpy as np
+
+from fastapi import FastAPI
+from pydantic import BaseModel
+
+from tensorflow.keras.models import load_model
+
+
+
 app = FastAPI(
     title="Intelligent Predictive Maintenance API",
-    description="API for predicting remaining useful life and engine failure risk",
+    description="Predict engine Remaining Useful Life and failure risk",
     version="1.0.0"
 )
 
-Base.metadata.create_all(bind=engine)
-logger = logging.getLogger(__name__)
-
-
-# First API endpoint
-@app.get("/")
-def home():
-    return {
-        "message": "Predictive Maintenance API is running!"
-    }
+print("FastAPI application initialized successfully!")
 
 
 
-from pydantic import BaseModel, Field, ConfigDict
+BASE_DIR = Path(__file__).resolve().parent
+MODEL_DIR = BASE_DIR / "models"
+DB_PATH = BASE_DIR / "predictions.db"
+
+def create_database():
+
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS predictions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            cycle REAL,
+            predicted_rul_rf REAL,
+            failure_rf INTEGER,
+            predicted_rul_ann REAL,
+            failure_ann INTEGER,
+            created_at TEXT
+        )
+    """)
+
+    conn.commit()
+    conn.close()
+
+
+# Load Random Forest models
+rf_model = joblib.load(
+    MODEL_DIR / "random_forest_regressor.pkl"
+)
+
+rf_classifier = joblib.load(
+    MODEL_DIR / "random_forest_classifier.pkl"
+)
+
+# Load ANN models
+ann_model = load_model(
+    MODEL_DIR / "ann_regressor.keras"
+)
+
+ann_classifier = load_model(
+    MODEL_DIR / "ann_classifier.keras"
+)
+
+# Load scaler
+scaler = joblib.load(
+    MODEL_DIR / "scaler.pkl"
+)
+
+print("All five models loaded successfully!")
 
 
 class EngineInput(BaseModel):
-
-    model_config = ConfigDict(
-        allow_inf_nan=False
-    )
-
-    engine_id: int = Field(gt=0)
-    cycle: float = Field(gt=0)
+    cycle: float
 
     setting_1: float
     setting_2: float
@@ -55,130 +96,107 @@ class EngineInput(BaseModel):
     sensor_17: float
     sensor_20: float
     sensor_21: float
-    sensor_21: float
 
+feature_columns = [
+    "cycle",
+    "setting_1", "setting_2", "setting_3",
+    "sensor_2", "sensor_3", "sensor_4",
+    "sensor_6", "sensor_7", "sensor_8",
+    "sensor_9", "sensor_11", "sensor_12",
+    "sensor_13", "sensor_14", "sensor_15",
+    "sensor_17", "sensor_20", "sensor_21"
+]
 
-
-@app.post("/test-input")
-def test_input(data: EngineInput):
-
-    return {
-        "message": "Engine data received successfully",
-        "engine_id": data.engine_id,
-        "cycle": data.cycle
-    }
 
 @app.post("/predict")
-def predict(data: EngineInput):
+def predict_engine(data: EngineInput):
 
-    # Convert input data into DataFrame
-    engine_data = pd.DataFrame([data.model_dump()])
+    input_data = np.array([[
+        getattr(data, feature)
+        for feature in feature_columns
+    ]])
 
-    # Generate predictions
-    try:
-        predictions = predict_engine_status(engine_data)
+    # Random Forest predictions
+    rf_rul = rf_model.predict(input_data)[0]
+    rf_failure = rf_classifier.predict(input_data)[0]
 
-    except Exception:
-        logger.exception("Prediction failed")
-        raise HTTPException(
-            status_code=500,
-            detail="Prediction failed"
+    # ANN predictions
+    scaled_data = scaler.transform(input_data)
+
+    ann_rul = ann_model.predict(
+        scaled_data, verbose=0
+    )[0][0]
+    print("Input data shape:", input_data.shape)
+    print("Scaled data shape:", scaled_data.shape)
+    print("Scaled data:", scaled_data)
+    print("ANN raw RUL prediction:", ann_rul)
+
+    
+    ann_failure_prob = ann_classifier.predict(
+        scaled_data, verbose=0
+    )[0][0]
+    print("Raw ANN failure score:", ann_failure_prob)
+    ann_failure = int(ann_failure_prob >= 0.5)
+
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        INSERT INTO predictions (
+            cycle,
+            predicted_rul_rf,
+            failure_rf,
+            predicted_rul_ann,
+            failure_ann,
+            created_at
         )
+        VALUES (?, ?, ?, ?, ?, ?)
+    """, (
+        data.cycle,
+        float(rf_rul),
+        int(rf_failure),
+        float(ann_rul),
+        ann_failure,
+        datetime.now().isoformat()
+    ))
 
-    # Determine maintenance status
-    rf_status = (
-        "Failure Soon"
-        if predictions["Random_Forest_RUL"] <= 30
-        else "Normal"
-    )
-
-    ann_status = (
-        "Failure Soon"
-        if predictions["ANN_RUL"] <= 30
-        else "Normal"
-    )
-
-    # Save prediction history in SQLite
-    db = SessionLocal()
-
-    try:
-        record = PredictionHistory(
-            engine_id=data.engine_id,
-            cycle=data.cycle,
-
-            rf_rul=predictions["Random_Forest_RUL"],
-            rf_failure_probability=predictions[
-                "Random_Forest_Failure_Probability"
-            ],
-
-            ann_rul=predictions["ANN_RUL"],
-            ann_failure_probability=predictions[
-                "ANN_Failure_Probability"
-            ],
-
-            rf_status=rf_status,
-            ann_status=ann_status
-        )
-
-        db.add(record)
-        db.commit()
-
-    except Exception:
-        db.rollback()
-        logger.exception("Failed to save prediction history")
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to save prediction history"
-        )
-
-    finally:
-        db.close()
-
-    # Return prediction response
+    conn.commit()
+    conn.close()
+    print("Prediction successfully saved to SQLite!")
     return {
-        "engine_id": data.engine_id,
-        "predictions": predictions,
-        "maintenance_status": {
-            "Random_Forest": rf_status,
-            "ANN": ann_status
+        "random_forest": {
+            "predicted_rul": round(float(rf_rul), 2),
+            "failure_soon": int(rf_failure)
+        },
+        "ann": {
+            "predicted_rul": round(float(ann_rul), 2),
+            "failure_soon": ann_failure,
+            "failure_score": float(ann_failure_prob)
         }
     }
 
 
+create_database()
+
+print("SQLite database initialized successfully!")
+
 @app.get("/history")
 def get_prediction_history():
 
-    db = SessionLocal()
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
 
-    try:
-        records = (
-            db.query(PredictionHistory)
-            .order_by(PredictionHistory.id.desc())
-            .all()
-        )
+    cursor = conn.cursor()
 
-        return [
-            {
-                "id": record.id,
-                "engine_id": record.engine_id,
-                "cycle": record.cycle,
-                "rf_rul": record.rf_rul,
-                "rf_failure_probability": record.rf_failure_probability,
-                "ann_rul": record.ann_rul,
-                "ann_failure_probability": record.ann_failure_probability,
-                "rf_status": record.rf_status,
-                "ann_status": record.ann_status
-            }
-            for record in records
-        ]
+    cursor.execute("""
+        SELECT * FROM predictions
+        ORDER BY id DESC
+    """)
 
-    finally:
-        db.close()
+    records = cursor.fetchall()
 
+    conn.close()
 
-@app.get("/health")
-def health_check():
-    return {
-        "status": "healthy",
-        "message": "Predictive Maintenance API is working"
-    }
+    return [dict(record) for record in records]
+
+print("API database path:", DB_PATH.resolve())
